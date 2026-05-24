@@ -1,0 +1,104 @@
+- name: Setup FreeIPA clients
+  hosts: all
+  become: yes
+
+  tasks:
+    - name: Install basic packages
+      yum:
+        name:
+          - vim
+          - chrony
+        state: present
+        update_cache: true
+
+    - name: Set timezone
+      timezone:
+        name: "Europe/Moscow"
+
+    - name: Enable and start chronyd
+      service:
+        name: chronyd
+        state: restarted
+        enabled: true
+
+    # Вместо отключения файрвола — настраиваем
+    - name: Ensure firewalld is enabled and running
+      service:
+        name: firewalld
+        state: started
+        enabled: true
+
+    - name: Open required ports for FreeIPA client
+      firewalld:
+        service: "{{ item }}"
+        permanent: true
+        state: enabled
+        immediate: true
+      loop:
+        - kerberos         # 88/tcp, 88/udp
+        - ldap             # 389/tcp
+        - ldaps            # 636/tcp
+        - ntp              # 123/udp
+        - dns              # 53
+
+    - name: Disable SELinux (permanently)
+      selinux:
+        state: disabled
+
+    - name: Disable SELinux immediately
+      shell: setenforce 0
+
+    - name: Update /etc/hosts with FreeIPA server
+      template:
+        src: hosts.j2
+        dest: /etc/hosts
+        owner: root
+        group: root
+        mode: 0644
+
+    - name: Install FreeIPA client package
+      yum:
+        name: freeipa-client
+        state: present
+        update_cache: true
+
+    - name: Enroll client to FreeIPA domain
+      shell: >
+        echo -e "yes\nyes" |
+        ipa-client-install --mkhomedir --domain=OTUS.LAN --server=ipa.otus.lan
+        --no-ntp -p admin -w otus2022
+      args:
+        creates: /etc/ipa/ca.crt
+
+    # Доп. задание: настройка SSH-ключей из FreeIPA
+    - name: Configure SSSD for SSH keys
+      lineinfile:
+        path: /etc/sssd/sssd.conf
+        regexp: '^services ='
+        line: 'services = nss, sudo, pam, ssh'
+      notify: restart sssd
+
+    - name: Enable SSH key fetching in sshd
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^AuthorizedKeysCommand '
+        line: 'AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys'
+      notify: restart sshd
+
+    - name: Set AuthorizedKeysCommandUser
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^AuthorizedKeysCommandUser '
+        line: 'AuthorizedKeysCommandUser nobody'
+      notify: restart sshd
+
+  handlers:
+    - name: restart sssd
+      service:
+        name: sssd
+        state: restarted
+
+    - name: restart sshd
+      service:
+        name: sshd
+        state: restarted
